@@ -1,0 +1,4 @@
+# dsh-model-queue：Host 半区。注册伪模型供应商、故障转移状态机、设置页 API 与模型目录排序。
+- insert:
+    - id: model-queue
+      name: dsh-model-queue

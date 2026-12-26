@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Model failover queue",
+    "description": "Adds a pinned “Model queue” choice to every model picker. Configure an ordered list of loaded providers/models in Settings → Model queue. When the active model still fails after its native retries (any model-call error except user cancellation), the plugin switches to the next model for the rest of the current turn, shows the failed model and error summary in the conversation, and starts again from the first entry next turn or in a new session. If every model fails, new messages are paused until you click “Reset queue state” in Settings → Model queue. The queue is stored under DSH_HOME/dsh-model-queue/."
+  }
+}
