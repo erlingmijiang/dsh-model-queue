@@ -140,6 +140,12 @@ export function apply(ctx) {
   const sessions = new Map()
   /** @type {Map<string, object[]>} 最近一次故障转移/暂停提示，按会话保存，供客户端在会话中醒目展示。 */
   const notices = new Map()
+  /** 适配器注册句柄：队列由空变非空/由非空变空时用它广播 llm/adapters-updated 刷新模型目录。 */
+  let adapterHandle = null
+  /** 伪模型上下文窗口缓存：避免每次模型目录刷新都同步解析队列中每个真实模型。 */
+  let contextWindowCache = DEFAULT_CONTEXT_WINDOW
+  let contextWindowComputedAt = 0
+  let contextWindowRefreshing = null
 
   /**
    * @typedef {{
@@ -188,6 +194,15 @@ export function apply(ctx) {
     } catch (error) {
       configError = errorMessage(error)
       ctx.logger?.warn?.(`dsh-model-queue: 保存队列失败：${configError}`)
+    }
+  }
+
+  /** 通知模型目录刷新（客户端 ModelCatalogDirectory 监听 llm/adapters-updated）。 */
+  function notifyCatalogChanged() {
+    try {
+      adapterHandle?.replace([PROVIDER])
+    } catch (error) {
+      ctx.logger?.warn?.(`dsh-model-queue: 通知模型目录刷新失败：${errorMessage(error)}`)
     }
   }
 
@@ -469,6 +484,8 @@ export function apply(ctx) {
       sessions.clear()
       notices.clear()
       saveConfig()
+      refreshContextWindowSoon()
+      notifyCatalogChanged()
       return statePayload()
     }
     if (action === 'remove') {
@@ -478,6 +495,8 @@ export function apply(ctx) {
       sessions.clear()
       notices.clear()
       saveConfig()
+      refreshContextWindowSoon()
+      notifyCatalogChanged()
       return statePayload()
     }
     if (action === 'move') {
@@ -495,6 +514,8 @@ export function apply(ctx) {
         sessions.clear()
         notices.clear()
         saveConfig()
+        refreshContextWindowSoon()
+        notifyCatalogChanged()
       }
       return statePayload()
     }
@@ -546,20 +567,34 @@ export function apply(ctx) {
     jitterRatio: DEFAULT_JITTER_RATIO,
   })
 
-  async function contextWindowOfQueue() {
-    let minimum
-    for (const entry of queue) {
+  function refreshContextWindow() {
+    if (contextWindowRefreshing !== null) return contextWindowRefreshing
+    const snapshot = [...queue]
+    contextWindowRefreshing = (async () => {
       try {
-        const info = await ctx.llm.resolveModelInfo(entry.provider, entry.model)
-        const window = info?.context?.contextWindow
-        if (Number.isInteger(window) && window > 0) {
-          minimum = minimum === undefined ? window : Math.min(minimum, window)
+        let minimum
+        for (const entry of snapshot) {
+          try {
+            const info = await ctx.llm.resolveModelInfo(entry.provider, entry.model)
+            const window = info?.context?.contextWindow
+            if (Number.isInteger(window) && window > 0) {
+              minimum = minimum === undefined ? window : Math.min(minimum, window)
+            }
+          } catch {
+            // 当前不可用的队列项不影响伪模型自身的元数据解析。
+          }
         }
-      } catch {
-        // 当前不可用的队列项不影响伪模型自身的元数据解析。
+        contextWindowCache = minimum ?? DEFAULT_CONTEXT_WINDOW
+        contextWindowComputedAt = Date.now()
+      } finally {
+        contextWindowRefreshing = null
       }
-    }
-    return minimum ?? DEFAULT_CONTEXT_WINDOW
+    })()
+    return contextWindowRefreshing
+  }
+
+  function refreshContextWindowSoon() {
+    void refreshContextWindow().catch(() => {})
   }
 
   const adapter = {
@@ -574,6 +609,8 @@ export function apply(ctx) {
     },
 
     async listModels(provider) {
+      // 队列为空时从所有“可选模型”目录中隐藏伪模型；设置页仍可正常打开配置。
+      if (queue.length === 0) return []
       return [{
         provider,
         id: MODEL,
@@ -584,13 +621,13 @@ export function apply(ctx) {
     },
 
     async resolveModel(provider, model) {
-      const contextWindow = await contextWindowOfQueue()
+      if (Date.now() - contextWindowComputedAt > 60_000) refreshContextWindowSoon()
       return {
         provider,
         id: model,
         name: model === MODEL ? MODEL_DISPLAY_NAME : model,
         ...(model === MODEL ? { description: '按队列顺序自动调用模型，失败重试耗尽后切换到下一个' } : {}),
-        context: { contextWindow },
+        context: { contextWindow: contextWindowCache },
       }
     },
 
@@ -686,7 +723,15 @@ export function apply(ctx) {
     yield failureChunk('MODEL_QUEUE_EXHAUSTED', '模型队列中全部模型均调用失败，请先在「设置 → 模型队列」重置队列状态', options.signal)
   }
 
-  ctx.effect(() => ctx.llm.registerAdapter([PROVIDER], adapter), 'dsh-model-queue: adapter')
+  ctx.effect(() => {
+    adapterHandle = ctx.llm.registerAdapter([PROVIDER], adapter)
+    refreshContextWindowSoon()
+    return () => {
+      const handle = adapterHandle
+      adapterHandle = null
+      try { handle?.() } catch { /* ignore */ }
+    }
+  }, 'dsh-model-queue: adapter')
 
   // ── 模型请求失败：原生重试策略执行 → 失败转移 → 全失败耗尽 ────────────────
   ctx.on('agent/request-error', async (payload, next) => {

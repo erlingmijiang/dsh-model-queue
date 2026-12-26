@@ -656,6 +656,14 @@
           });
         }
 
+        function maybeUpdateBlocks() {
+          if (blocks === null) return;
+          if ((currentStatus !== null && currentStatus.exhausted !== null && currentStatus.exhausted !== undefined)
+            || blockedSessions.size > 0) {
+            updateBlocks();
+          }
+        }
+
         function viewProvider(provider) {
           return provider === 'deepseek-account' || provider === 'deepseek-official'
             ? SORT_PREFIX + provider
@@ -675,26 +683,44 @@
           return Object.assign({}, selection, { provider: provider });
         }
 
-        function transformSnapshot(snapshot) {
-          if (snapshot === null || typeof snapshot !== 'object' || !Array.isArray(snapshot.groups)) return snapshot;
+        var lastGroupsSource = null;
+        var lastGroupsView = null;
+
+        // 只有目录分组本身变化时才重建视图分组；选择状态（selecting/pending/current）变化时复用同一 groups 引用，
+        // 避免模型选择器在每次 select 引起的 store 更新中重复构建分组/搜索索引。
+        function viewGroupsOf(sourceGroups) {
+          if (sourceGroups === lastGroupsSource) return lastGroupsView;
           var queueGroup = null;
           var rest = [];
-          for (var index = 0; index < snapshot.groups.length; index += 1) {
-            var group = snapshot.groups[index];
+          for (var index = 0; index < sourceGroups.length; index += 1) {
+            var group = sourceGroups[index];
             if (group && group.id === PROVIDER) queueGroup = group;
             else if (group) rest.push(group);
           }
-          if (queueGroup === null) return snapshot;
-          var groups = [queueGroup].concat(rest.map(function (group) {
+          lastGroupsSource = sourceGroups;
+          if (queueGroup === null) {
+            lastGroupsView = sourceGroups;
+            return lastGroupsView;
+          }
+          lastGroupsView = [queueGroup].concat(rest.map(function (group) {
             var mappedId = viewProvider(group.id);
             if (mappedId === group.id) return group;
             var name = group.id === 'deepseek-account' ? t('providerAccount') : group.name;
             return Object.assign({}, group, { id: mappedId, name: name });
           }));
+          return lastGroupsView;
+        }
+
+        function transformSnapshot(snapshot) {
+          if (snapshot === null || typeof snapshot !== 'object' || !Array.isArray(snapshot.groups)) return snapshot;
+          var groups = viewGroupsOf(snapshot.groups);
+          var current = mapSelection(snapshot.current);
+          var pending = mapSelection(snapshot.pending);
+          if (groups === snapshot.groups && current === snapshot.current && pending === snapshot.pending) return snapshot;
           return Object.assign({}, snapshot, {
             groups: groups,
-            current: mapSelection(snapshot.current),
-            pending: mapSelection(snapshot.pending),
+            current: current,
+            pending: pending,
           });
         }
 
@@ -719,15 +745,11 @@
             },
             subscribe: function (listener) {
               return realStore.subscribe(function () {
-                updateBlocks();
+                maybeUpdateBlocks();
                 if (typeof listener === 'function') listener();
               });
             },
           };
-          // 即使用户没打开下拉菜单，选中项变化时也需要更新输入框禁用状态。
-          try {
-            realStore.subscribe(function () { updateBlocks(); });
-          } catch (failure) { /* ignore */ }
 
           var view = new Proxy(real, {
             get: function (target, property) {
@@ -744,7 +766,7 @@
             },
           });
           tracked.set(String(sessionId), view);
-          updateBlocks();
+          maybeUpdateBlocks();
           return view;
         }
 
@@ -793,7 +815,7 @@
               if (disposed || !value || value.status === undefined) return;
               currentStatus = value.status;
               setStatus(value.status);
-              updateBlocks();
+              maybeUpdateBlocks();
             }).catch(function () { /* keep previous status */ }).then(function () {
               inFlight = false;
             });
@@ -844,7 +866,7 @@
         ctx.inject(['conversation'], function (scope) {
           if (!scope.conversation || !scope.conversation.blocks) return;
           blocks = scope.conversation.blocks;
-          updateBlocks();
+          maybeUpdateBlocks();
           scope.effect(function () {
             return function () {
               var ourReason = t('composerBlocked');
