@@ -21,7 +21,7 @@ plugin_manager install_bundle target="dsh-model-queue"
 plugin_manager set_plugin target="include:dsh-model-queue" enabled=true
 ```
 
-要求 DSH `^0.3.0-rc.5`（`engines.dsh`）。
+要求 DSH `^0.4.0-rc.1`（`engines.dsh`）。
 
 安装后如界面未刷新，重开 DSH 窗口或刷新页面。
 
@@ -66,10 +66,10 @@ npm 页面：<https://www.npmjs.com/package/dsh-model-queue>
 
 ## 设计说明与限制
 
-- 纯插件实现：不修改 `app.asar` / DSH 核心。通过 `ctx.llm.registerAdapter()` 注册伪模型供应商 `model-queue` / 模型 `queue`，在 `agent/request-error` 上执行按真实供应商策略的重试与转移，在 `agent/pre-step` 上做耗尽拦截。
+- 纯插件实现：不修改 `app.asar` / DSH 核心。通过 `ctx.llm.registerAdapter()` 注册伪模型供应商 `model-queue` / 模型 `queue`，在 `agent/request-finish`（0.4.x 的请求结束 waterfall）上仅对 `error`/`aborted` 结束原因执行按真实供应商策略的重试与转移，成功请求直接交回后续处理，在 `agent/pre-step` 上做耗尽拦截。
 - 模型选择器置顶：Host 侧调整 `modelController.catalog()` 的分组顺序；主选择器（输入框模型菜单、`/model`）由浏览器半区对 `ModelDirectory` 做纯显示层包装，抵消内置选择器把官方账号/官方供应商强制排在最前、且不改变实际选择值与 Host 数据。
 - 队列为空时 `listModels` 返回空列表，模型目录自动过滤掉伪模型分组；队列增删时通过适配器注册句柄广播 `llm/adapters-updated`，各模型选择器无需刷新页面即可同步隐藏/重新显示并置顶。显示层包装按目录分组引用缓存转换结果，选择状态变化不重建模型分组；队列为空时直接返回原快照；上下文窗口解析改为后台缓存，避免目录刷新时同步阻塞。
-- 非 agent-loop 的手工 `llm.stream` 调用（没有 `sessionId`）没有 `agent/request-error` 通道：插件会在适配器内缓冲后按队列顺序尝试（每个模型一次，不执行原生退避重试），全部失败也会进入耗尽状态。正常会话、子智能体都是 agent-loop 调用，走完整重试与故障转移流程。
+- 非 agent-loop 的手工 `llm.stream` 调用（没有 `sessionId`）没有 `agent/request-finish` 恢复通道：插件会在适配器内缓冲后按队列顺序尝试（每个模型一次，不执行原生退避重试），全部失败也会进入耗尽状态。正常会话、子智能体都是 agent-loop 调用，走完整重试与故障转移流程。
 - 不主动查询供应商余额；「余额耗尽」通过调用报错（如 AUTH/配额类错误码/HTTP 状态）触发。
 - 队列元素只保存 `provider` + `model`，不固定推理强度，沿用目标模型的默认值；重复条目会被拒绝，不能把队列自身加入队列。
 - 最多 50 个队列项；单队列、全局唯一。
@@ -102,5 +102,6 @@ npm 页面：<https://www.npmjs.com/package/dsh-model-queue>
 
 ## 版本记录
 
+- **1.0.2**：适配 DSH `0.4.0-rc.1`。`engines.dsh` 更新为 `^0.4.0-rc.1`；`agent/request-error` 迁移到 `agent/request-finish`（仅处理失败结束原因，成功请求交回原生流程）；补齐新 `LlmAdapter` 的图片计价/目标默认方法；修复 `/model` 弹层读取显示层包装后的目录快照；验证 0.4.x 下设置页、队列置顶/隐藏、故障转移与提示条。
 - **1.0.1**：修复模型下拉框切换后收起卡顿（避免每次选择状态更新都重建视图分组/触发模型列表重算，并缓存上下文窗口解析）；队列为空时从备选模型列表中隐藏队列伪模型，增删队列时自动刷新目录。
 - **1.0.0**：首个发布版本。

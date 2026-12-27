@@ -758,7 +758,9 @@
                 return function (selection) { return target.select(translateSelection(selection)); };
               }
               if (property === 'load') {
-                return function () { return target.load(); };
+                return function () {
+                  return target.load().then(function () { return viewStore.getSnapshot(); });
+                };
               }
               var value = target[property];
               if (typeof value === 'function') return value.bind(target);

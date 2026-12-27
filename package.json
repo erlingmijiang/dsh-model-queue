@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-queue",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "DeepSeek Harness 模型故障转移队列：把供应商/模型排成有序队列并置顶为可选模型，失败重试耗尽后自动切换，全部失败时暂停并提示重置。",
   "license": "MIT",
   "type": "module",
@@ -46,7 +46,7 @@
     "LICENSE"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.5"
+    "dsh": "^0.4.0-rc.1"
   },
   "dsh": {
     "client": {

@@ -4,7 +4,7 @@
  * 以「伪模型」方式把有序队列接入 DSH：
  *  - 注册 provider=model-queue / model=queue 的适配器，模型选择器可直接选中；
  *  - 在该适配器内把调用转发给队列当前生效的真实 provider/model；
- *  - 监听 agent/request-error：按真实供应商的 DSH 重试策略重试，重试耗尽后
+ *  - 监听 agent/request-finish（仅失败结束原因）：按真实供应商的 DSH 重试策略重试，重试耗尽后
  *    本轮切到下一个模型并返回 retry；全部失败则持久化耗尽状态并暂停新消息；
  *  - 每轮（turn/start）与每个新会话都从队首重新开始；
  *  - 设置页通过同源 JSON 路由 /__dsh-model-queue/api 维护队列与重置状态。
@@ -603,9 +603,18 @@ export function apply(ctx) {
     },
 
     providerRetryPolicy() {
-      // 真实重试由本插件在 agent/request-error 中按真实供应商策略执行；
+      // 真实重试由本插件在 agent/request-finish 中按真实供应商策略执行；
       // 这里把伪模型自身的原生重试设为 0，避免 DSH llm-retry 与队列状态互相干扰。
       return providerRetryPolicy
+    },
+
+    // 0.4.x 的 LlmAdapter 约定包含图片计价/目标默认方法；伪模型不声明额外图片计价，目标沿用图片自身尺寸与字节预算。
+    imageRequestPricing() {
+      return undefined
+    },
+
+    imageRequestTarget(_provider, _model, image) {
+      return { width: image.width, height: image.height, maxImageBytes: image.bytes, imageTargetBytes: image.bytes }
     },
 
     async listModels(provider) {
@@ -646,7 +655,7 @@ export function apply(ctx) {
       }
       const sessionId = options.sessionId === undefined || options.sessionId === null ? null : String(options.sessionId)
       if (sessionId === null) {
-        // 非 agent-loop 的手工调用没有 request-error 恢复通道：在适配器内缓冲后顺序尝试，避免流中混入两次尝试的片段。
+        // 非 agent-loop 的手工调用没有 request-finish 恢复通道：在适配器内缓冲后顺序尝试，避免流中混入两次尝试的片段。
         yield* streamDetached(options)
         return
       }
@@ -733,17 +742,22 @@ export function apply(ctx) {
     }
   }, 'dsh-model-queue: adapter')
 
-  // ── 模型请求失败：原生重试策略执行 → 失败转移 → 全失败耗尽 ────────────────
-  ctx.on('agent/request-error', async (payload, next) => {
-    if (payload?.provider !== PROVIDER) return next()
+  // ── 模型请求结束：仅处理失败原因 → 原生重试策略执行 → 失败转移 → 全失败耗尽 ──
+  ctx.on('agent/request-finish', async (payload, next) => {
+    const config = payload?.config
+    if (config === undefined || config === null || config.provider !== PROVIDER) return next()
+    const reason = payload.reason
+    if (reason === undefined || reason === null || (reason.kind !== 'error' && reason.kind !== 'aborted')) {
+      return next()
+    }
     const signal = payload.signal
-    if (signal?.aborted) return undefined
+    if (signal?.aborted) return next()
     const agent = payload.agent
     if (agent === undefined || agent === null) return next()
     try {
       const sessionId = String(agent.id)
       if (exhausted !== null) return undefined
-      const failure = payload.failure !== null && typeof payload.failure === 'object' ? payload.failure : {}
+      const failure = reason.failure !== null && typeof reason.failure === 'object' ? reason.failure : {}
 
       if (queue.length === 0) {
         // 本轮调用因空队列失败：标记耗尽并给出可操作提示。
